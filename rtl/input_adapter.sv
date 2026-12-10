@@ -57,12 +57,15 @@ module input_adapter #(
     logic [4:0] raw_value, stable, rising;
     logic [1:0] armed, pending;
     assign raw_value = {build_switch, ~key_n};
-    for (genvar i = 0; i < 5; i++) begin : filters
-        stable_input #(.STABLE_CYCLES(STABLE_CYCLES)) filter (
-            .clk, .reset, .raw_value(raw_value[i]), .value(stable[i]),
-            .valid(), .rising(rising[i])
-        );
-    end
+    genvar filter_index;
+    generate
+        for (filter_index = 0; filter_index < 5; filter_index = filter_index + 1) begin : filters
+            stable_input #(.STABLE_CYCLES(STABLE_CYCLES)) filter (
+                .clk, .reset, .raw_value(raw_value[filter_index]), .value(stable[filter_index]),
+                .valid(), .rising(rising[filter_index])
+            );
+        end
+    endgenerate
 
     // On reset the filtered keys start low. Require a full raw release
     // interval before arming, even if a key is held through reset.
@@ -79,31 +82,34 @@ module input_adapter #(
         end
     end
 
-    for (genvar i = 0; i < 2; i++) begin : events
-        always_ff @(posedge clk) begin
-            if (reset) begin
-                armed[i] <= 0;
-                pending[i] <= 0;
-                release_count[i] <= 0;
-            end else begin
-                if (!release_sync[i])
-                    release_count[i] <= 0;
-                else if (!armed[i]) begin
-                    if (release_count[i] == STABLE_CYCLES-1)
-                        armed[i] <= 1;
-                    else
-                        release_count[i] <= release_count[i] + 1'b1;
-                end
+    genvar event_index;
+    generate
+        for (event_index = 0; event_index < 2; event_index = event_index + 1) begin : events
+            always_ff @(posedge clk) begin
+                if (reset) begin
+                    armed[event_index] <= 0;
+                    pending[event_index] <= 0;
+                    release_count[event_index] <= 0;
+                end else begin
+                    if (!release_sync[event_index])
+                        release_count[event_index] <= 0;
+                    else if (!armed[event_index]) begin
+                        if (release_count[event_index] == STABLE_CYCLES-1)
+                            armed[event_index] <= 1;
+                        else
+                            release_count[event_index] <= release_count[event_index] + 1'b1;
+                    end
 
-                if (flush)
-                    pending[i] <= 0;
-                else if (rising[i+2] && armed[i])
-                    pending[i] <= 1;
-                else if (consume)
-                    pending[i] <= 0;
+                    if (flush)
+                        pending[event_index] <= 0;
+                    else if (rising[event_index+2] && armed[event_index])
+                        pending[event_index] <= 1;
+                    else if (consume)
+                        pending[event_index] <= 0;
+                end
             end
         end
-    end
+    endgenerate
 
     assign controls = {stable[0], stable[1], pending[0], pending[1], stable[4]};
 endmodule
