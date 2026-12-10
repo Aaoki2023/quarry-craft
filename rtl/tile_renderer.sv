@@ -1,103 +1,486 @@
+// Pixel pipeline.
+//   stage 0: raster x/y -> tile RAM, height RAM and inventory slot reads
+//   stage 1: registered pixel + read data -> combinational color
+//   stage 2: registered RGB, blank, HS, VS to the DAC
 module tile_renderer (
     input logic clk, reset,
     input logic [9:0] x, y,
     input logic active, hs, vs,
     input game_pkg::scene_t scene,
-    input game_pkg::tile_t render_tile,
+    // tile RAM render port
     output logic render_read,
-    output logic [10:0] render_addr,
+    output game_pkg::addr_t render_addr,
+    input game_pkg::tile_t render_tile,
+    // surface heights
+    output logic [8:0] height_col,
+    input logic [4:0] height_row,
+    // inventory
+    output logic [5:0] slot_rd,
+    input game_pkg::item_t slot_item,
+    input logic [6:0] slot_count,
+    input logic [5:0] cursor_slot,
+    input game_pkg::item_t held_item,
+    input logic [6:0] held_count,
     output logic [23:0] rgb,
     output logic out_active, out_hs, out_vs
 );
     import game_pkg::*;
-    logic [9:0] pixel_x, pixel_y;
-    logic pixel_active, pixel_hs, pixel_vs;
-    logic [23:0] color;
-    logic [127:0] status_text;
-    logic [7:0] character;
-    logic [4:0] glyph;
-    logic [3:0] character_index;
-    logic [2:0] letter_x, letter_y;
-    logic interior, terminal_text, hud_text;
-    int signed screen_x, screen_y;
+    import text_rom::*;
 
-    assign render_read = active && !reset && (scene.mode == PLAY ||
-        scene.mode == CLEAR || scene.mode == FALL);
-    assign render_addr = render_read ? address(int'(x >> 4), int'(y >> 4)) : 11'd0;
-    assign screen_x = int'(pixel_x);
-    assign screen_y = int'(pixel_y);
-    assign interior = scene.mode == PLAY || scene.mode == FALL || scene.mode == CLEAR;
-    assign terminal_text = scene.mode != PLAY && screen_x >= 192 && screen_x < 448 &&
-        screen_y >= 224 && screen_y < 240;
-    assign hud_text = scene.mode == PLAY && screen_x >= 24 && screen_x < 216 &&
-        screen_y >= 16 && screen_y < 32;
-
-    always @* begin
-        case (scene.mode)
-            PLAY: status_text = scene.build ? "BUILD:          " : "MINE:           ";
-            FALL: status_text = "RETRY:PRESS ACT ";
-            CLEAR: status_text = "CLEAR:PRESS ACT ";
-            READY: status_text = "READY:PRESS ACT ";
-            default: status_text = "LOAD            ";
+    // ------------------------------------------------ helpers
+    function automatic logic [23:0] shade(input logic [23:0] c, input logic [1:0] amount);
+        // 0 none, 1 = 3/4, 2 = 1/2, 3 = 1/4
+        logic [23:0] h, q;
+        h = {1'b0, c[23:17], 1'b0, c[15:9], 1'b0, c[7:1]};
+        q = {2'b0, c[23:18], 2'b0, c[15:10], 2'b0, c[7:2]};
+        case (amount)
+            2'd1: return h + q;
+            2'd2: return h;
+            2'd3: return q;
+            default: return c;
         endcase
-        character_index = hud_text ? (screen_x-24) >> 4 : (screen_x-192) >> 4;
-        letter_x = hud_text ? (screen_x-24) >> 1 : (screen_x-192) >> 1;
-        letter_y = hud_text ? (screen_y-16) >> 1 : (screen_y-224) >> 1;
-        character = status_text[127-character_index*8 -: 8];
-        if (hud_text && character_index == 7)
-            character = scene.stock >= 10 ? "1" : " ";
-        if (hud_text && character_index == 8)
-            character = "0" + (scene.stock >= 10 ? scene.stock - 10 : scene.stock);
-    end
+    endfunction
 
-    hud_glyph_rom font (.character, .row(letter_y), .pixels(glyph));
-
-    always @* begin
-        color = 24'h142239;
-        if (interior) begin
-            case (render_tile)
-                DIRT: color = pixel_x[3:0] == 0 || pixel_y[3:0] == 0 ?
-                    24'h704326 : 24'hA76638;
-                STONE: color = pixel_x[3:0] == 0 || pixel_y[3:0] == 0 ?
-                    24'h393B49 : 24'h535767;
-                default: begin
-                    color = 24'h26394C;
-                    if (screen_x >= 272 && screen_x < 368 && screen_y >= 384)
-                        color = pixel_y[3] ? 24'h441E2C : 24'h602537;
-                end
-            endcase
-            if (screen_x >= 576 && screen_x < 608 && screen_y >= 352 && screen_y < 384)
-                color = 24'h339875;
-            if (overlaps(screen_x, screen_y, 1, 1, int'($signed(scene.x)),
-                         int'($signed(scene.y)), PLAYER_W, PLAYER_H))
-                color = 24'hF6CD61;
-            if (scene.target_valid &&
-                (screen_x >>> 4) == int'($signed(scene.target_x)) &&
-                (screen_y >>> 4) == int'($signed(scene.target_y)) &&
-                (pixel_x[3:0] == 0 || pixel_x[3:0] == 15 ||
-                 pixel_y[3:0] == 0 || pixel_y[3:0] == 15))
-                color = scene.target_legal ? 24'h79EEF5 : 24'hF38383;
+    // Slot under a screen pixel. Returns slot 63 when none.
+    function automatic logic [5:0] slot_at(input int px, input int py, input logic panel);
+        int r, c;
+        if (py >= 440 && py < 472 && px >= 176 && px < 464)
+            return 6'((px - 176) >> 5);
+        if (panel) begin
+            if (px >= 64 && px < 352 && py >= 112 && py < 208) begin
+                r = (py - 112) >> 5;
+                c = (px - 64) >> 5;
+                return 6'(9 + r*9 + c);
+            end
+            if (px >= 64 && px < 352 && py >= 224 && py < 256)
+                return 6'((px - 64) >> 5);
+            if (px >= 384 && px < 480 && py >= 112 && py < 208) begin
+                r = (py - 112) >> 5;
+                c = (px - 384) >> 5;
+                return 6'(36 + r*3 + c);
+            end
+            if (px >= 520 && px < 552 && py >= 144 && py < 176)
+                return 6'd45;
         end
-        if (terminal_text || hud_text) begin
-            color = 24'h101923;
-            if (letter_x < 5 && glyph[4-letter_x])
-                color = 24'hF3F5E9;
-        end
-    end
+        return 6'd63;
+    endfunction
 
+    // Top-left pixel of a panel slot (inventory screen layout).
+    function automatic logic [19:0] slot_origin(input logic [5:0] s);
+        int sx, sy;
+        if (s < 9) begin sx = 64 + int'(s)*32; sy = 224; end
+        else if (s < 36) begin sx = 64 + ((int'(s) - 9) % 9)*32; sy = 112 + ((int'(s) - 9) / 9)*32; end
+        else if (s < 45) begin sx = 384 + ((int'(s) - 36) % 3)*32; sy = 112 + ((int'(s) - 36) / 3)*32; end
+        else begin sx = 520; sy = 144; end
+        return {10'(sx), 10'(sy)};
+    endfunction
+
+    // ------------------------------------------------ stage 0
+    logic [13:0] wx0;
+    logic world_mode;
+    assign world_mode = scene.mode == M_PLAY || scene.mode == M_INV;
+    assign wx0 = 14'(scene.cam_x) + 14'(x);
+    assign render_read = active && !reset && world_mode && y < VIEW_H;
+    assign render_addr = {scene.level, 9'(wx0 >> 4), 5'(y >> 4)};
+    assign height_col = 9'(wx0 >> 4);
+    assign slot_rd = slot_at(int'(x), int'(y), scene.mode == M_INV);
+
+    logic [9:0] px1, py1;
+    logic act1, hs1, vs1;
+    item_t sitem1;
+    logic [6:0] scount1;
+    logic [7:0] frame_count;
     always_ff @(posedge clk) begin
         if (reset) begin
-            pixel_x <= 0;
-            pixel_y <= 0;
-            pixel_active <= 0;
-            pixel_hs <= 1;
-            pixel_vs <= 1;
+            px1 <= 0; py1 <= 0; act1 <= 0; hs1 <= 1; vs1 <= 1;
+            sitem1 <= 0; scount1 <= 0; frame_count <= 0;
+        end else begin
+            {px1, py1, act1, hs1, vs1} <= {x, y, active, hs, vs};
+            sitem1 <= slot_item;
+            scount1 <= slot_count;
+            if (x == 0 && y == 480) frame_count <= frame_count + 1'b1;
+        end
+    end
+
+    // ------------------------------------------------ stage 1
+    int sx, sy;
+    logic [13:0] wx1;
+    assign sx = int'(px1);
+    assign sy = int'(py1);
+    assign wx1 = 14'(scene.cam_x) + 14'(px1);
+
+    // world block texture
+    tile_t wtile;
+    logic [2:0] wu, wv;
+    logic [23:0] wrgb;
+    logic wclear;
+    block_art world_art (.tile(wtile), .u(wu), .v(wv), .rgb(wrgb), .clear(wclear));
+
+    // background textures (dirt wall, stone wall) share a second lookup
+    tile_t btile;
+    logic [23:0] brgb;
+    logic back_clear_unused;
+    block_art back_art (.tile(btile), .u(wu), .v(wv), .rgb(brgb), .clear(back_clear_unused));
+
+    // player sprite
+    logic [3:0] pcol;
+    logic [4:0] prow;
+    logic pstride;
+    logic [23:0] prgb;
+    logic pclear;
+    player_art sprite (.col(pcol), .row(prow), .stride(pstride), .rgb(prgb), .clear(pclear));
+
+    // item icons (slot or held stack)
+    item_t icon_item;
+    logic [2:0] iu, iv;
+    logic [23:0] icon_block_rgb, icon_tool_rgb;
+    logic icon_block_clear, icon_tool_clear;
+    block_art icon_block (.tile(5'(icon_item)), .u(iu), .v(iv), .rgb(icon_block_rgb), .clear(icon_block_clear));
+    tool_art icon_tool (.item(icon_item), .u(iu), .v(iv), .rgb(icon_tool_rgb), .clear(icon_tool_clear));
+
+    // text
+    logic [7:0] ch;
+    logic [2:0] gy;
+    logic [4:0] glyph;
+    font_rom font (.character(ch), .row(gy), .pixels(glyph));
+
+    // crack pattern: stage at which each texel darkens (0 never)
+    localparam logic [127:0] CRACK = 128'h0040_0110_0450_1800_0a20_2084_8008_0000;
+
+    // text region description
+    function automatic logic [15:0] text_cell(input int dx, input int dy, input int lg, input int n);
+        // returns {hit, col[5:0], gx[2:0], gy[2:0], 3'b0}
+        int col, rem, sc;
+        sc = 1 << lg;
+        if (dx < 0 || dy < 0 || dy >= 7*sc || dx >= n*6*sc) return 16'd0;
+        col = (dx * 683) >> (12 + lg);
+        rem = dx - col*6*sc;
+        return {1'b1, 6'(col), 3'(rem >> lg), 3'(dy >> lg), 3'b0};
+    endfunction
+
+    logic [23:0] color;
+    logic [15:0] tc;
+    logic text_hit;
+    logic [23:0] text_color;
+    logic [5:0] sl;           // slot under this pixel
+    logic [4:0] lx, ly;       // position inside the slot
+    logic [19:0] org;
+    int hx, hy;               // held icon origin
+    logic in_held;
+    logic [6:0] show_count;
+    logic [3:0] tens, ones;
+    logic [319:0] line;
+    int tx, ty;
+    logic is_target, outline;
+    logic [1:0] crack_at;
+    logic [2:0] gxs;
+    int n;
+
+    // ---------- art lookup inputs, kept apart from the color mux
+    logic player_hit, title_mode;
+    int prx, pry;
+    assign title_mode = scene.mode == M_BOOT || scene.mode == M_GEN || scene.mode == M_TITLE;
+    always_comb begin
+        sl = slot_at(sx, sy, scene.mode == M_INV);
+        lx = 0; ly = 0;
+        if (sl != 63) begin
+            if (sy >= 440 && sy < 472 && sx >= 176 && sx < 464) begin
+                lx = 5'(sx - 176);
+                ly = 5'(sy - 440);
+            end else begin
+                lx = 5'(sx - int'(slot_origin(sl) >> 10));
+                ly = 5'(sy - int'(slot_origin(sl) & 20'h3FF));
+            end
+        end
+        org = slot_origin(cursor_slot);
+        hx = int'(org[19:10]) + 14;
+        hy = int'(org[9:0]) - 6;
+
+        // block textures
+        wu = world_mode ? wx1[3:1] : px1[3:1];
+        wv = py1[3:1];
+        btile = scene.level ? T_STONE : T_DIRT;
+        if (world_mode)
+            wtile = render_tile;
+        else if ((sy >> 4) == 22)
+            wtile = T_GRASS;
+        else if ((sy >> 4) <= 24)
+            wtile = T_DIRT;
+        else if ((sx >> 4) % 7 == 3 && (sy >> 4) == 27)
+            wtile = T_IRON;
+        else if ((sx >> 4) % 11 == 5 && (sy >> 4) == 28)
+            wtile = T_GOLD;
+        else
+            wtile = T_STONE;
+
+        // player sprite
+        if (world_mode) begin
+            prx = int'(wx1) - int'(scene.x);
+            pry = sy - int'(scene.y);
+        end else begin
+            prx = sx - 314;
+            pry = sy - (352 - PLAYER_H);
+        end
+        player_hit = (world_mode ? sy < VIEW_H : title_mode) &&
+            prx >= 0 && prx < PLAYER_W && pry >= 0 && pry < PLAYER_H;
+        pcol = 4'((world_mode && !scene.face_right) ? PLAYER_W-1 - prx : prx);
+        prow = 5'(pry);
+        pstride = world_mode && scene.anim[2];
+
+        // item icon: held stack over the slot icon
+        in_held = scene.mode == M_INV && held_item != I_NONE &&
+            sx >= hx && sx < hx + 16 && sy >= hy && sy < hy + 16;
+        icon_item = I_NONE;
+        iu = 0;
+        iv = 0;
+        if (in_held) begin
+            icon_item = held_item;
+            iu = 3'((sx - hx) >> 1);
+            iv = 3'((sy - hy) >> 1);
+        end else if (world_mode && sl != 63 && sitem1 != I_NONE &&
+                     lx >= 8 && lx < 24 && ly >= 6 && ly < 22) begin
+            icon_item = sitem1;
+            iu = 3'((lx - 8) >> 1);
+            iv = 3'((ly - 6) >> 1);
+        end
+    end
+
+    always_comb begin
+        ch = 8'h20; gy = 0; gxs = 0; n = 0;
+        text_hit = 0;
+        text_color = 24'hFFFFFF;
+        tc = 0;
+        line = '0;
+        color = 24'h000000;
+        show_count = 0;
+        tens = 0; ones = 0;
+        tx = 0; ty = 0;
+        is_target = 0; outline = 0;
+        crack_at = 0;
+
+        if (scene.mode == M_PLAY || scene.mode == M_INV) begin
+            // ================= world view
+            if (sy < VIEW_H) begin
+                ty = sy >> 4;
+                tx = int'(wx1 >> 4);
+                // background
+                if (scene.level) color = shade(brgb, 2'd2);
+                else if (ty >= int'(height_row)) color = shade(brgb, 2'd2);
+                else color = {8'(8'h6A + (sy >> 3)), 8'(8'hB2 + (sy >> 4)), 8'hEE};
+                // tile
+                if (render_tile != T_AIR && !wclear) begin
+                    color = wrgb;
+                    if (is_solid(render_tile) && (wx1[3:0] == 4'hF || py1[3:0] == 4'hF))
+                        color = shade(wrgb, 2'd1);
+                end
+                // mining target and crack
+                is_target = scene.target_valid && tx == int'(scene.target_x) && ty == int'(scene.target_y);
+                outline = is_target && (wx1[3:0] == 0 || wx1[3:0] == 15 || py1[3:0] == 0 || py1[3:0] == 15);
+                crack_at = CRACK[127 - {py1[3:1], wx1[3:1], 1'b0} -: 2];
+                if (is_target && scene.crack != 0 && crack_at != 0 && crack_at <= scene.crack)
+                    color = 24'h1A1A1A;
+                // player
+                if (player_hit && !pclear) color = scene.sneak ? shade(prgb, 2'd1) : prgb;
+                if (outline)
+                    color = scene.target_legal ? 24'hFFFFFF : 24'hE04040;
+            end else begin
+                // ================= HUD band
+                color = sy == VIEW_H ? 24'h4A4A5C : 24'h1C1C26;
+            end
+
+            if (scene.mode == M_INV && sy < VIEW_H) begin
+                color = shade(color, 2'd2);
+                if (sx >= 48 && sx < 576 && sy >= 72 && sy < 288) begin
+                    color = 24'hC6C6C6;
+                    if (sx < 50 || sy < 74) color = 24'hFFFFFF;
+                    if (sx >= 574 || sy >= 286) color = 24'h555555;
+                end
+            end
+
+            // ---------- slots
+            if (sl != 63) begin
+                color = 24'h8B8B8B;
+                if (lx == 0 || ly == 0) color = 24'h373737;
+                if (lx == 31 || ly == 31) color = 24'hFFFFFF;
+                if (sl == 45 && scene.mode == M_INV) color = (lx == 0 || ly == 0) ? 24'h373737 :
+                    ((lx == 31 || ly == 31) ? 24'hFFFFFF : 24'hA0A0A0);
+                // selected hotbar slot in the HUD band
+                if (sy >= 440 && 4'(sl) == scene.selected && sl < 9 &&
+                    (lx <= 1 || ly <= 1 || lx >= 30 || ly >= 30))
+                    color = 24'hFFFFFF;
+                // inventory cursor
+                if (scene.mode == M_INV && sy < 432 && sl == cursor_slot &&
+                    (lx <= 1 || ly <= 1 || lx >= 30 || ly >= 30))
+                    color = 24'hFFD800;
+                if (sitem1 != I_NONE && scount1 > 1) show_count = scount1;
+            end
+
+            if (icon_item != I_NONE) begin
+                if (is_block_item(icon_item)) begin
+                    if (!icon_block_clear) begin
+                        color = icon_block_rgb;
+                        if (iu == 7 || iv == 7) color = shade(icon_block_rgb, 2'd1);
+                    end
+                end else if (!icon_tool_clear)
+                    color = icon_tool_rgb;
+            end
+
+            // ---------- text: stack counts first, then labels
+            tens = 0;
+            ones = 0;
+            begin
+                n = in_held ? int'(held_count) : int'(show_count);
+                if (n >= 60) begin tens = 6; ones = 4'(n - 60); end
+                else if (n >= 50) begin tens = 5; ones = 4'(n - 50); end
+                else if (n >= 40) begin tens = 4; ones = 4'(n - 40); end
+                else if (n >= 30) begin tens = 3; ones = 4'(n - 30); end
+                else if (n >= 20) begin tens = 2; ones = 4'(n - 20); end
+                else if (n >= 10) begin tens = 1; ones = 4'(n - 10); end
+                else ones = 4'(n);
+            end
+            if (in_held && held_count > 1) begin
+                tc = text_cell(sx - (hx + 6), sy - (hy + 14), 0, 2);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    ch = tc[14:9] == 0 ? (tens == 0 ? 8'h20 : 8'h30 + 8'(tens)) : 8'h30 + 8'(ones);
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+            end else if (show_count > 1 && !in_held) begin
+                tc = text_cell(int'(lx) - 17, int'(ly) - 23, 0, 2);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    ch = tc[14:9] == 0 ? (tens == 0 ? 8'h20 : 8'h30 + 8'(tens)) : 8'h30 + 8'(ones);
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+            end else if (sy >= 432) begin
+                tc = text_cell(sx - 16, sy - 449, 1, 7);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = scene.level ? {"CAVES  ", 264'd0} : {"SURFACE", 264'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                    text_color = scene.level ? 24'hB0B0C8 : 24'h9FE070;
+                end else begin
+                    tc = text_cell(sx - 536, sy - 449, 1, 7);
+                    if (tc[15]) begin
+                        text_hit = 1;
+                        line = {"H: HELP", 264'd0};
+                        ch = line[319 - int'(tc[14:9])*8 -: 8];
+                        gy = tc[5:3]; gxs = tc[8:6];
+                        text_color = 24'hA0A0B0;
+                    end
+                end
+            end else if (scene.mode == M_INV) begin
+                text_color = 24'h3F3F3F;
+                tc = text_cell(sx - 64, sy - 86, 1, 9);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"INVENTORY", 248'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+                tc = text_cell(sx - 384, sy - 86, 1, 8);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"CRAFTING", 256'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+                tc = text_cell(sx - 488, sy - 153, 1, 2);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"->", 304'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+                tc = text_cell(sx - 64, sy - 268, 0, 36);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"WASD MOVE   SPACE TAKE/PUT   E CLOSE", 32'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                end
+            end
+        end else if (scene.mode == M_HELP) begin
+            // ================= help screen
+            color = 24'h121A26;
+            if (sx < 24 || sx >= 616 || sy < 24 || sy >= 456)
+                color = 24'h0A0F17;
+            if (sy >= 44 && sy < 44 + HELP_LINES*20) begin
+                // 20-pixel line pitch: (dy * 205) >> 12 == dy / 20 for dy < 800
+                n = ((sy - 44) * 205) >> 12;
+                line = help_line(5'(n));
+                tc = text_cell(sx - 80, sy - 44 - n*20, 1, 40);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                    text_color = n == 0 ? 24'hFFD24A :
+                        (n == 12 || n == 14 ? 24'h9FE070 : 24'hE6E6E6);
+                end
+            end
+        end else begin
+            // ================= title screen
+            ty = sy >> 4;
+            color = {8'(8'h4A + (sy >> 3)), 8'(8'h8C + (sy >> 3)), 8'hE0};
+            if (ty >= 22) begin
+                color = wrgb;
+                if (px1[3:0] == 4'hF || py1[3:0] == 4'hF) color = shade(wrgb, 2'd1);
+            end
+            // the miner, standing on the grass
+            if (player_hit && !pclear) color = prgb;
+            // title with a drop shadow
+            tc = text_cell(sx - 179, sy - 99, 2, 12);
+            if (tc[15]) begin
+                text_hit = 1;
+                line = {"QUARRY CRAFT", 224'd0};
+                ch = line[319 - int'(tc[14:9])*8 -: 8];
+                gy = tc[5:3]; gxs = tc[8:6];
+                text_color = 24'h3A2A1A;
+            end
+            tc = text_cell(sx - 176, sy - 96, 2, 12);
+            if (tc[15]) begin
+                text_hit = 1;
+                line = {"QUARRY CRAFT", 224'd0};
+                ch = line[319 - int'(tc[14:9])*8 -: 8];
+                gy = tc[5:3]; gxs = tc[8:6];
+                text_color = 24'hFFD24A;
+            end
+            tc = text_cell(sx - 206, sy - 200, 1, 19);
+            if (tc[15] && (frame_count[5] || !scene.gen_done)) begin
+                text_hit = 1;
+                line = scene.gen_done ? {"PRESS SPACE TO PLAY", 168'd0} :
+                                        {"GENERATING WORLD...", 168'd0};
+                ch = line[319 - int'(tc[14:9])*8 -: 8];
+                gy = tc[5:3]; gxs = tc[8:6];
+                text_color = 24'hFFFFFF;
+            end
+            tc = text_cell(sx - 224, sy - 232, 1, 16);
+            if (tc[15]) begin
+                text_hit = 1;
+                line = {"PRESS H FOR HELP", 192'd0};
+                ch = line[319 - int'(tc[14:9])*8 -: 8];
+                gy = tc[5:3]; gxs = tc[8:6];
+                text_color = 24'hE8F0FF;
+            end
+        end
+    end
+
+    // glyph pixel of the text region that set ch
+    logic [23:0] final_color;
+    always_comb begin
+        final_color = color;
+        if (text_hit && gxs < 5 && glyph[3'd4 - gxs]) final_color = text_color;
+    end
+
+    // ------------------------------------------------ stage 2
+    always_ff @(posedge clk) begin
+        if (reset) begin
             {out_active, out_hs, out_vs} <= 3'b011;
             rgb <= 0;
         end else begin
-            {pixel_x, pixel_y, pixel_active, pixel_hs, pixel_vs} <= {x, y, active, hs, vs};
-            {out_active, out_hs, out_vs} <= {pixel_active, pixel_hs, pixel_vs};
-            rgb <= pixel_active ? color : 24'd0;
+            {out_active, out_hs, out_vs} <= {act1, hs1, vs1};
+            rgb <= act1 ? final_color : 24'd0;
         end
     end
 endmodule

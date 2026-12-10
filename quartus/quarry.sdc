@@ -5,5 +5,6 @@ create_generated_clock -name dac_clk -source [get_registers {pixel_clk}] \
     -divide_by 1 -invert [get_ports {VGA_CLK}]
 
 # Asynchronous inputs are synchronized before use.
-set_false_path -from [get_ports {KEY[*] SW[0] SW[9]}]
+set_false_path -from [get_ports {KEY[*] SW[0] SW[9] PS2_CLK PS2_DAT}]
+set_false_path -to [get_ports {LEDR[*] HEX0[*] HEX1[*]}]
 derive_clock_uncertainty
