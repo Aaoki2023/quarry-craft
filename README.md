@@ -1,39 +1,79 @@
-# Quarry Crossing
+# Quarry Craft
 
-Quarry Crossing is a single-screen tile game for the Terasic DE10-Standard. Mine dirt, build across the pit, and reach the green exit. See the [game specification](FPGA-Game-Spec.md) for the level rules and state machines.
+A Minecraft-style side-view mining game for the Terasic DE10-Standard (Cyclone V),
+written in SystemVerilog. 640 x 480 VGA, a 400 x 27 tile surface world with a
+separate cave level, crafting, smelting, tools and hearts.
 
-## Run the first build in simulation
+## Controls
 
-With Icarus Verilog and Make installed, run:
+| Key | In the world | In the inventory / furnace |
+|---|---|---|
+| A / D (or arrows) | walk left / right; the last one pressed is the facing | move the cursor |
+| W | jump; under a gray passage in the caves: climb out | move the cursor |
+| S | sneak (no walking off edges), aim at the block in front and below; on a gray passage: go down into the caves | move the cursor |
+| SPACE | hold: mine the targeted block; tap: place the selected block, or hit a mob in reach | pick up / put down / swap a stack, take a crafting or smelting result |
+| 1 - 9 | choose the hotbar slot | |
+| E | open the inventory (2x2 crafting); next to a crafting table: 3x3 crafting; next to a furnace: the furnace | close |
+| H | help screen | |
 
-```sh
-make sim
-```
+Board fallback: KEY0 / KEY1 walk, KEY2 jumps, KEY3 is SPACE. SW9 up then down restarts
+the game with the same world.
 
-The gameplay bench drives frame inputs through the RTL to jump, mine, place all six bridge cells, clear the room, fall, and retry. The video bench exercises the full raster, starts through KEY[3], and samples renderer output. Both benches fail on a mismatched assertion. The portable top is `quarry_core` in `rtl/quarry_core.sv` and accepts a pixel clock and synchronous video reset.
+## Crafting (Minecraft shapes; M = material, S = stick, . = empty)
 
-## Build on a machine with Quartus
-
-The project targets the Cyclone V on the DE10-Standard. Before programming, verify the device and **JP3 switch-bank setting** on the physical board. The provided QSF assumes 3.3 V on JP3. Pin assignments come from tables 3-5 through 3-8 and 3-19. [Terasic DE10-Standard User Manual](https://www.mouser.com/datasheet/3/996/1/DE10-Standard_User_manual.pdf)
-
-Open `quartus/quarry.qpf`, or from the `quartus` folder run:
-
-```sh
-quartus_sh --flow compile quarry
-```
-
-Check the fitter for the 25 MHz global pixel clock and block RAM inference. Check the generated clocks and DAC output timing in TimeQuest, then confirm the monitor locks and the VGA colors are correct on hardware. The included SDC describes the clock relationships and asynchronous inputs. The external DAC output delay constraints still need to be confirmed for the board before reporting external interface timing closure. If compilation succeeds, select `quartus/output_files/quarry.sof` in the Quartus Programmer and program by JTAG.
-
-The first build uses an exact divide-by-two pixel clock at 25 MHz (59.52 Hz nominal with the 800 × 525 raster). This avoids generated vendor IP. If the monitor requires tighter VGA clock tolerance, replace the divider in `board_top` with a 25.2 MHz PLL and update the constraints.
-
-## Board controls
-
-| Input | Action |
+| Result | Recipe |
 |---|---|
-| KEY[0] / KEY[1] | Walk left / right |
-| KEY[2] | Jump |
-| KEY[3] | Start, retry, or operate the current tool |
-| SW[0] | Down for MINE, up for BUILD |
-| SW[9] | Up to hold reset, down to reload and return to READY |
+| 4 planks | 1 log anywhere (planks match the wood) |
+| 4 sticks | 2 planks stacked vertically |
+| Crafting table | 2x2 planks |
+| Furnace | 8 cobblestone around an empty middle (needs a crafting table) |
+| Pickaxe | `MMM / .S. / .S.` |
+| Axe | `MM / MS / .S` (either hand) |
+| Shovel | `M / S / S` |
+| Sword | `M / M / S` |
 
-LEDR[2:0] displays the session state (0 boot, 1 load, 2 ready, 3 play, 4 fall, 5 clear). LEDR[3] latches a gameplay timing fault until reset.
+Tool materials: planks (wood), cobblestone (stone), iron ingot, gold ingot. Recipes
+larger than 2x2 need a crafting table. Items left in the crafting grid go back
+into the inventory when it closes.
+
+## Mining and tools
+
+Mining follows Minecraft's rules at 1.5 frames per game tick: break time =
+hardness x 30 / speed when the block can be harvested, otherwise hardness x 100 / speed.
+The right tool type gives speed 2 / 4 / 6 / 12 for wood / stone / iron / gold.
+Stone, cobblestone, coal ore and furnaces need a pickaxe to drop anything; iron ore
+needs stone or better; gold ore needs iron. Stone drops cobblestone, coal ore drops coal.
+Tools wear out like Minecraft: wood 59, stone 131, iron 250, gold 32 uses (a bar under
+the icon shows what is left). Swords wear twice as fast on blocks, other tools twice
+as fast in a fight.
+
+## Furnace
+
+Put something to smelt on top and fuel below. Each item takes about 4 seconds.
+Iron ore -> iron ingot, gold ore -> gold ingot, sand -> glass, cobblestone -> stone,
+log -> charcoal. Fuel: coal or charcoal (8 items), logs/planks/crafting table (1.5), sticks (0.5).
+One furnace state is shared by all furnaces.
+
+## Health
+
+10 hearts (20 half-hearts) above the hotbar. Falls cost (blocks fallen - 3) half-hearts;
+mobs hurt too, with half a second of invulnerability after each hit. Half a heart
+heals every 4 seconds. At zero: YOU DIED; SPACE respawns at the spawn point with the
+inventory kept.
+
+## Wiring
+
+- VGA: the board's VGA connector.
+- PS/2 keyboard: the board's PS/2 port.
+- USB keyboard (low speed, boot protocol) on the GPIO header: pin 11 = 5 V,
+  pin 12 = GND, pin 13 (GPIO[10]) = D+, pin 14 (GPIO[11]) = D-. Add a 15 kOhm
+  resistor from D+ and from D- to GND.
+- LEDR[2:0] session mode, LEDR[3] gameplay timing fault, LEDR[4] keyboard activity,
+  LEDR[5] USB keyboard connected, LEDR[9:6] A D W S held. HEX1:HEX0 last PS/2 byte.
+
+## Build and simulate
+
+Open `quartus/quarry.qpf` and compile, then program `output_files/quarry.sof` over JTAG.
+Simulation (Verilator 5): `./build.sh && ./build/obj_screens/tb_screens` plays through
+the game and writes screenshots to `build/`. The art and help text are generated by
+`tools/gen_art.py` and `tools/gen_text.py`.

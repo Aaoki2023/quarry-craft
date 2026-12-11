@@ -17,10 +17,13 @@ module tile_renderer (
     // inventory
     output logic [5:0] slot_rd,
     input game_pkg::item_t slot_item,
-    input logic [6:0] slot_count,
+    input logic [7:0] slot_count,
     input logic [5:0] cursor_slot,
     input game_pkg::item_t held_item,
-    input logic [6:0] held_count,
+    input logic [7:0] held_count,
+    input logic [7:0] furnace_cook,
+    input logic furnace_burning,
+    input logic [239:0] mob_bus,
     output logic [23:0] rgb,
     output logic out_active, out_hs, out_vs
 );
@@ -42,7 +45,8 @@ module tile_renderer (
     endfunction
 
     // Slot under a screen pixel. Returns slot 63 when none.
-    function automatic logic [5:0] slot_at(input int px, input int py, input logic panel);
+    function automatic logic [5:0] slot_at(input int px, input int py, input logic panel,
+                                           input logic tbl, input logic furn);
         int r, c;
         if (py >= 440 && py < 472 && px >= 176 && px < 464)
             return 6'((px - 176) >> 5);
@@ -54,13 +58,19 @@ module tile_renderer (
             end
             if (px >= 64 && px < 352 && py >= 224 && py < 256)
                 return 6'((px - 64) >> 5);
-            if (px >= 384 && px < 480 && py >= 112 && py < 208) begin
-                r = (py - 112) >> 5;
-                c = (px - 384) >> 5;
-                return 6'(36 + r*3 + c);
+            if (furn) begin
+                if (px >= 416 && px < 448 && py >= 112 && py < 144) return 6'd46;
+                if (px >= 416 && px < 448 && py >= 176 && py < 208) return 6'd47;
+                if (px >= 520 && px < 552 && py >= 144 && py < 176) return 6'd48;
+            end else begin
+                if (px >= 384 && px < 480 && py >= 112 && py < 208) begin
+                    r = (py - 112) >> 5;
+                    c = (px - 384) >> 5;
+                    if (tbl || (r <= 1 && c <= 1)) return 6'(36 + r*3 + c);
+                end
+                if (px >= 520 && px < 552 && py >= 144 && py < 176)
+                    return 6'd45;
             end
-            if (px >= 520 && px < 552 && py >= 144 && py < 176)
-                return 6'd45;
         end
         return 6'd63;
     endfunction
@@ -71,24 +81,28 @@ module tile_renderer (
         if (s < 9) begin sx = 64 + int'(s)*32; sy = 224; end
         else if (s < 36) begin sx = 64 + ((int'(s) - 9) % 9)*32; sy = 112 + ((int'(s) - 9) / 9)*32; end
         else if (s < 45) begin sx = 384 + ((int'(s) - 36) % 3)*32; sy = 112 + ((int'(s) - 36) / 3)*32; end
+        else if (s == 46) begin sx = 416; sy = 112; end
+        else if (s == 47) begin sx = 416; sy = 176; end
         else begin sx = 520; sy = 144; end
         return {10'(sx), 10'(sy)};
     endfunction
 
     // ------------------------------------------------ stage 0
     logic [13:0] wx0;
-    logic world_mode;
-    assign world_mode = scene.mode == M_PLAY || scene.mode == M_INV;
+    logic world_mode, panel;
+    assign panel = scene.mode == M_INV || scene.mode == M_FURN;
+    assign world_mode = scene.mode == M_PLAY || panel || scene.mode == M_DEAD;
     assign wx0 = 14'(scene.cam_x) + 14'(x);
     assign render_read = active && !reset && world_mode && y < VIEW_H;
     assign render_addr = {scene.level, 9'(wx0 >> 4), 5'(y >> 4)};
     assign height_col = 9'(wx0 >> 4);
-    assign slot_rd = slot_at(int'(x), int'(y), scene.mode == M_INV);
+    assign slot_rd = scene.mode == M_DEAD ? 6'd63 :
+        slot_at(int'(x), int'(y), panel, scene.at_table, scene.mode == M_FURN);
 
     logic [9:0] px1, py1;
     logic act1, hs1, vs1;
     item_t sitem1;
-    logic [6:0] scount1;
+    logic [7:0] scount1;
     logic [7:0] frame_count;
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -136,7 +150,7 @@ module tile_renderer (
     logic [23:0] icon_block_rgb, icon_tool_rgb;
     logic icon_block_clear, icon_tool_clear;
     block_art icon_block (.tile(5'(icon_item)), .u(iu), .v(iv), .rgb(icon_block_rgb), .clear(icon_block_clear));
-    tool_art icon_tool (.item(icon_item), .u(iu), .v(iv), .rgb(icon_tool_rgb), .clear(icon_tool_clear));
+    item_art icon_tool (.item(icon_item), .u(iu), .v(iv), .rgb(icon_tool_rgb), .clear(icon_tool_clear));
 
     // text
     logic [7:0] ch;
@@ -167,7 +181,8 @@ module tile_renderer (
     logic [19:0] org;
     int hx, hy;               // held icon origin
     logic in_held;
-    logic [6:0] show_count;
+    logic [7:0] show_count;
+    logic [7:0] dur_w;        // durability bar width 0-16
     logic [3:0] tens, ones;
     logic [319:0] line;
     int tx, ty;
@@ -181,7 +196,7 @@ module tile_renderer (
     int prx, pry;
     assign title_mode = scene.mode == M_BOOT || scene.mode == M_GEN || scene.mode == M_TITLE;
     always_comb begin
-        sl = slot_at(sx, sy, scene.mode == M_INV);
+        sl = scene.mode == M_DEAD ? 6'd63 : slot_at(sx, sy, panel, scene.at_table, scene.mode == M_FURN);
         lx = 0; ly = 0;
         if (sl != 63) begin
             if (sy >= 440 && sy < 472 && sx >= 176 && sx < 464) begin
@@ -228,7 +243,7 @@ module tile_renderer (
         pstride = world_mode && scene.anim[2];
 
         // item icon: held stack over the slot icon
-        in_held = scene.mode == M_INV && held_item != I_NONE &&
+        in_held = panel && held_item != I_NONE &&
             sx >= hx && sx < hx + 16 && sy >= hy && sy < hy + 16;
         icon_item = I_NONE;
         iu = 0;
@@ -243,7 +258,27 @@ module tile_renderer (
             iu = 3'((lx - 8) >> 1);
             iv = 3'((ly - 6) >> 1);
         end
+
+        // hearts above the hotbar: 10 x 16 px from x = 176, y = 414
+        hi = (sx - 176) >> 4;
+        heart_hit = (scene.mode == M_PLAY || panel) && sx >= 176 && sx < 336 && sy >= 414 && sy < 430;
+        hu = 3'(((sx - 176) & 15) >> 1);
+        hv = 3'((sy - 414) >> 1);
+        hkind = int'(scene.health) >= 2*hi + 2 ? 2'd2 : (int'(scene.health) == 2*hi + 1 ? 2'd1 : 2'd0);
+        // furnace flame between the input and fuel slots
+        fu = 3'((sx - 424) >> 1);
+        fv = 3'((sy - 152) >> 1);
+        flame_hit = scene.mode == M_FURN && sx >= 424 && sx < 440 && sy >= 152 && sy < 168;
     end
+
+    int hi;
+    logic heart_hit, flame_hit;
+    logic [2:0] hu, hv, fu, fv;
+    logic [1:0] hkind;
+    logic [23:0] heart_rgb, flame_rgb;
+    logic heart_clear, flame_clear;
+    heart_art hearts (.kind(hkind), .u(hu), .v(hv), .rgb(heart_rgb), .clear(heart_clear));
+    flame_art flame (.lit(furnace_burning), .u(fu), .v(fv), .rgb(flame_rgb), .clear(flame_clear));
 
     always_comb begin
         ch = 8'h20; gy = 0; gxs = 0; n = 0;
@@ -253,12 +288,13 @@ module tile_renderer (
         line = '0;
         color = 24'h000000;
         show_count = 0;
+        dur_w = 0;
         tens = 0; ones = 0;
         tx = 0; ty = 0;
         is_target = 0; outline = 0;
         crack_at = 0;
 
-        if (scene.mode == M_PLAY || scene.mode == M_INV) begin
+        if (world_mode) begin
             // ================= world view
             if (sy < VIEW_H) begin
                 ty = sy >> 4;
@@ -274,13 +310,19 @@ module tile_renderer (
                         color = shade(wrgb, 2'd1);
                 end
                 // mining target and crack
-                is_target = scene.target_valid && tx == int'(scene.target_x) && ty == int'(scene.target_y);
+                is_target = scene.target_valid && scene.mode != M_DEAD && tx == int'(scene.target_x) && ty == int'(scene.target_y);
                 outline = is_target && (wx1[3:0] == 0 || wx1[3:0] == 15 || py1[3:0] == 0 || py1[3:0] == 15);
                 crack_at = CRACK[127 - {py1[3:1], wx1[3:1], 1'b0} -: 2];
                 if (is_target && scene.crack != 0 && crack_at != 0 && crack_at <= scene.crack)
                     color = 24'h1A1A1A;
+                // mobs, above the tiles and below the player
+                if (mob_hit) color = mob_rgb;
                 // player
-                if (player_hit && !pclear) color = scene.sneak ? shade(prgb, 2'd1) : prgb;
+                if (player_hit && !pclear) begin
+                    color = scene.sneak ? shade(prgb, 2'd1) : prgb;
+                    if (scene.hurt_flash)
+                        color = {8'hFF, 1'b0, color[15:9], 1'b0, color[7:1]};
+                end
                 if (outline)
                     color = scene.target_legal ? 24'hFFFFFF : 24'hE04040;
             end else begin
@@ -288,7 +330,12 @@ module tile_renderer (
                 color = sy == VIEW_H ? 24'h4A4A5C : 24'h1C1C26;
             end
 
-            if (scene.mode == M_INV && sy < VIEW_H) begin
+            if (heart_hit && !heart_clear) color = heart_rgb;
+
+            if (scene.mode == M_DEAD && sy < VIEW_H)
+                color = {1'b1, color[23:17], 2'b0, color[15:10], 2'b0, color[7:2]};
+
+            if (panel && sy < VIEW_H) begin
                 color = shade(color, 2'd2);
                 if (sx >= 48 && sx < 576 && sy >= 72 && sy < 288) begin
                     color = 24'hC6C6C6;
@@ -302,17 +349,36 @@ module tile_renderer (
                 color = 24'h8B8B8B;
                 if (lx == 0 || ly == 0) color = 24'h373737;
                 if (lx == 31 || ly == 31) color = 24'hFFFFFF;
-                if (sl == 45 && scene.mode == M_INV) color = (lx == 0 || ly == 0) ? 24'h373737 :
+                if ((sl == 45 || sl == 48) && panel) color = (lx == 0 || ly == 0) ? 24'h373737 :
                     ((lx == 31 || ly == 31) ? 24'hFFFFFF : 24'hA0A0A0);
                 // selected hotbar slot in the HUD band
                 if (sy >= 440 && 4'(sl) == scene.selected && sl < 9 &&
                     (lx <= 1 || ly <= 1 || lx >= 30 || ly >= 30))
                     color = 24'hFFFFFF;
                 // inventory cursor
-                if (scene.mode == M_INV && sy < 432 && sl == cursor_slot &&
+                if (panel && sy < 432 && sl == cursor_slot &&
                     (lx <= 1 || ly <= 1 || lx >= 30 || ly >= 30))
                     color = 24'hFFD800;
-                if (sitem1 != I_NONE && scount1 > 1) show_count = scount1;
+                if (sitem1 != I_NONE && !is_tool(sitem1) && scount1 > 1) show_count = scount1;
+                // tool durability bar under the icon
+                if (is_tool(sitem1)) begin
+                    case (tool_tier(sitem1))
+                        2'd0: dur_w = 8'((int'(scount1) * 1111) >> 12);   // 16/59
+                        2'd1: dur_w = 8'((int'(scount1) * 501) >> 12);    // 16/131
+                        2'd2: dur_w = 8'((int'(scount1) * 263) >> 12);    // 16/250
+                        default: dur_w = 8'((int'(scount1) * 2048) >> 12); // 16/32
+                    endcase
+                    if (dur_w < 16 && ly >= 23 && ly < 25 && lx >= 8 && lx < 24)
+                        color = int'(lx) - 8 < int'(dur_w) ?
+                            (dur_w > 8 ? 24'h40D040 : (dur_w > 4 ? 24'hE0D040 : 24'hE04040)) : 24'h202020;
+                end
+            end
+            if (flame_hit && !flame_clear) color = flame_rgb;
+            // furnace progress arrow
+            if (scene.mode == M_FURN && sy >= 154 && sy < 166 && sx >= 456 && sx < 512) begin
+                if ((sx < 500 && sy >= 157 && sy < 163) ||
+                    (sx >= 500 && (sy - 160 < 0 ? 160 - sy : sy - 159) <= 6 - ((sx - 500) >> 1)))
+                    color = sx - 456 < ((int'(furnace_cook) * 56) >> 8) ? 24'hFFFFFF : 24'h8B8B8B;
             end
 
             if (icon_item != I_NONE) begin
@@ -338,7 +404,7 @@ module tile_renderer (
                 else if (n >= 10) begin tens = 1; ones = 4'(n - 10); end
                 else ones = 4'(n);
             end
-            if (in_held && held_count > 1) begin
+            if (in_held && held_count > 1 && !is_tool(held_item)) begin
                 tc = text_cell(sx - (hx + 6), sy - (hy + 14), 0, 2);
                 if (tc[15]) begin
                     text_hit = 1;
@@ -370,7 +436,24 @@ module tile_renderer (
                         text_color = 24'hA0A0B0;
                     end
                 end
-            end else if (scene.mode == M_INV) begin
+            end else if (scene.mode == M_DEAD) begin
+                tc = text_cell(sx - 212, sy - 160, 2, 9);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"YOU DIED!", 248'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                    text_color = 24'hFFFFFF;
+                end
+                tc = text_cell(sx - 188, sy - 240, 1, 22);
+                if (tc[15]) begin
+                    text_hit = 1;
+                    line = {"PRESS SPACE TO RESPAWN", 144'd0};
+                    ch = line[319 - int'(tc[14:9])*8 -: 8];
+                    gy = tc[5:3]; gxs = tc[8:6];
+                    text_color = frame_count[5] ? 24'hFFFFFF : 24'hFFC0C0;
+                end
+            end else if (panel) begin
                 text_color = 24'h3F3F3F;
                 tc = text_cell(sx - 64, sy - 86, 1, 9);
                 if (tc[15]) begin
@@ -382,12 +465,12 @@ module tile_renderer (
                 tc = text_cell(sx - 384, sy - 86, 1, 8);
                 if (tc[15]) begin
                     text_hit = 1;
-                    line = {"CRAFTING", 256'd0};
+                    line = scene.mode == M_FURN ? {"FURNACE ", 256'd0} : {"CRAFTING", 256'd0};
                     ch = line[319 - int'(tc[14:9])*8 -: 8];
                     gy = tc[5:3]; gxs = tc[8:6];
                 end
                 tc = text_cell(sx - 488, sy - 153, 1, 2);
-                if (tc[15]) begin
+                if (tc[15] && scene.mode != M_FURN) begin
                     text_hit = 1;
                     line = {"->", 304'd0};
                     ch = line[319 - int'(tc[14:9])*8 -: 8];
@@ -416,7 +499,7 @@ module tile_renderer (
                     ch = line[319 - int'(tc[14:9])*8 -: 8];
                     gy = tc[5:3]; gxs = tc[8:6];
                     text_color = n == 0 ? 24'hFFD24A :
-                        (n == 12 || n == 14 ? 24'h9FE070 : 24'hE6E6E6);
+                        (n == 10 ? 24'h9FE070 : 24'hE6E6E6);
                 end
             end
         end else begin
@@ -472,6 +555,11 @@ module tile_renderer (
         final_color = color;
         if (text_hit && gxs < 5 && glyph[3'd4 - gxs]) final_color = text_color;
     end
+
+    // mobs (surface level only)
+    logic mob_hit;
+    logic [23:0] mob_rgb;
+    mob_render mobs (.wx(wx1), .sy(py1), .level(scene.level), .mob_bus, .hit(mob_hit), .rgb(mob_rgb));
 
     // ------------------------------------------------ stage 2
     always_ff @(posedge clk) begin

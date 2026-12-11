@@ -21,6 +21,12 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/tile_ram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/tile_renderer.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/video_timing.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/world_gen.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/mob_art.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/mob_render.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/mob_ctrl.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/usb_clock.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/usb_ls_phy.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/usb_kbd_host.sv
 
 set_location_assignment PIN_AF14 -to CLOCK_50
 set_location_assignment PIN_AB30 -to SW[0]
@@ -34,6 +40,12 @@ set_location_assignment PIN_AJ4 -to KEY[0]
 set_location_assignment PIN_AK4 -to KEY[1]
 set_location_assignment PIN_AA14 -to KEY[2]
 set_location_assignment PIN_AA15 -to KEY[3]
+# USB keyboard: GPIO header pin 13 = GPIO[10] = D+, pin 14 = GPIO[11] = D-
+# (pin 11 = 5 V, pin 12 = GND). Add a 15k resistor from D+ and from D- to GND.
+set_location_assignment PIN_AG1 -to GPIO[10]
+set_location_assignment PIN_AG2 -to GPIO[11]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to GPIO[10]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to GPIO[11]
 set_location_assignment PIN_AB25 -to PS2_CLK
 set_location_assignment PIN_AA25 -to PS2_DAT
 set_location_assignment PIN_AA24 -to LEDR[0]

@@ -3,6 +3,7 @@ module board_top (
     input logic [3:0] KEY,
     input logic [9:0] SW,
     inout wire PS2_CLK, PS2_DAT,
+    inout wire [35:0] GPIO,              // GPIO[10] = USB D+ (pin 13), GPIO[11] = USB D- (pin 14)
     output logic [9:0] LEDR,
     output logic [6:0] HEX0, HEX1,
     output logic [7:0] VGA_R, VGA_G, VGA_B,
@@ -27,6 +28,28 @@ module board_top (
     assign PS2_CLK = 1'bz;
     assign PS2_DAT = 1'bz;
 
+    // ---------------- USB keyboard on the GPIO header (50 MHz domain)
+    logic [3:0] usb_startup = 0;
+    always_ff @(posedge CLOCK_50)
+        usb_startup <= {usb_startup[2:0], 1'b1};
+    logic usb_dp, usb_dm, usb_oe, usb_connected, usb_report;
+    logic [16:0] usb_keys_50, usb_keys_meta, usb_keys;
+    usb_kbd_host usb (.clk(CLOCK_50), .reset(!usb_startup[3] || SW[9]),
+        .dp_in(GPIO[10]), .dm_in(GPIO[11]), .dp_out(usb_dp), .dm_out(usb_dm), .oe(usb_oe),
+        .keys(usb_keys_50), .connected(usb_connected), .report_strobe(usb_report));
+    assign GPIO[10] = usb_oe ? usb_dp : 1'bz;
+    assign GPIO[11] = usb_oe ? usb_dm : 1'bz;
+    assign GPIO[9:0] = 'z;
+    assign GPIO[35:12] = 'z;
+    // key levels cross into the pixel clock domain
+    always_ff @(posedge pixel_clk) begin
+        usb_keys_meta <= usb_keys_50;
+        usb_keys <= usb_keys_meta;
+    end
+    logic usb_report_seen;
+    always_ff @(posedge CLOCK_50)
+        if (usb_report) usb_report_seen <= ~usb_report_seen;
+
     logic [7:0] kb_byte;
     logic kb_strobe, kb_error;
     logic [16:0] kb_keys;
@@ -34,21 +57,25 @@ module board_top (
 
     quarry_core #(.STABLE_CYCLES(125000)) game (
         .pixel_clk, .video_reset(!startup[3]), .key_n(KEY),
-        .reset_switch(SW[9]), .ps2_clk(PS2_CLK), .ps2_dat(PS2_DAT),
+        .reset_switch(SW[9]), .ps2_clk(PS2_CLK), .ps2_dat(PS2_DAT), .usb_keys,
         .rgb({VGA_R, VGA_G, VGA_B}), .vga_active(VGA_BLANK_N),
         .vga_hs(VGA_HS), .vga_vs(VGA_VS), .fault(LEDR[3]), .session(LEDR[2:0]),
         .kb_last_byte(kb_byte), .kb_strobe, .kb_error, .kb_keys
     );
 
-    // Keyboard debug: LEDR[4] flashes on each received byte, LEDR[5] latches
-    // a framing/parity error, LEDR[9:6] show A, D, W, S held. HEX1:HEX0 show
-    // the last scan-code byte.
+    // Keyboard debug: LEDR[4] flashes on each PS/2 byte or USB report,
+    // LEDR[5] = USB keyboard enumerated, LEDR[9:6] = A, D, W, S held.
+    // HEX1:HEX0 show the last PS/2 scan-code byte.
+    logic [1:0] report_sync;
     always_ff @(posedge pixel_clk) begin
-        if (kb_strobe) kb_blink <= '1;
+        report_sync <= {report_sync[0], usb_report_seen};
+        if (kb_strobe || report_sync[1] != report_sync[0]) kb_blink <= '1;
         else if (kb_blink != 0) kb_blink <= kb_blink - 1'b1;
     end
+    logic [1:0] conn_sync;
+    always_ff @(posedge pixel_clk) conn_sync <= {conn_sync[0], usb_connected};
     assign LEDR[4] = kb_blink != 0;
-    assign LEDR[5] = kb_error;
+    assign LEDR[5] = conn_sync[1];
     assign LEDR[9:6] = {kb_keys[0], kb_keys[1], kb_keys[2], kb_keys[3]};
 
     function automatic logic [6:0] seg(input logic [3:0] v);   // active low

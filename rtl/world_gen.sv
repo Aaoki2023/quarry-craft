@@ -19,6 +19,8 @@ module world_gen (
     // surface height table, read by the renderer
     input logic [8:0] render_col,
     output logic [4:0] render_height,
+    input logic [8:0] mob_col,          // second read port for mob_ctrl
+    output logic [4:0] mob_height,
     output logic [4:0] spawn_row,
     output logic [game_pkg::NUM_CAVES-1:0][8:0] ent_x,
     output logic [game_pkg::NUM_CAVES-1:0][4:0] ent_row
@@ -60,6 +62,7 @@ module world_gen (
         hm_q <= hmem[hm_addr];
     end
     always_ff @(posedge clk) render_height <= hmem[render_col];
+    always_ff @(posedge clk) mob_height <= hmem[mob_col];
     always_ff @(posedge clk) begin
         if (tm_we) tmem[tm_addr] <= tm_wdata;
         tm_q <= tmem[tm_addr];
@@ -147,6 +150,7 @@ module world_gen (
         else if (blob[3:0] == 4'd1 && r[20:19] != 0 && !cave) t = T_DIRT;
         else if (r[7:0] < (cave ? 8'd9 : 8'd5)) t = T_IRON;
         else if (r[7:0] < (cave ? 8'd13 : 8'd6) && (cave || y >= 20)) t = T_GOLD;
+        else if (r[15:8] < (cave ? 8'd12 : 8'd10)) t = T_COAL;
         return t;
     endfunction
 

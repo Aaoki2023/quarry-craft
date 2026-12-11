@@ -101,6 +101,27 @@ module block_art (
                 pal = 96'h0000009CC65A5E8C2C7DAF3E;
                 leafy = 1'b1;
             end
+            5'd22: begin // COBBLE
+                bits = 128'h40a00f42b00e858000bce40603005825;
+                pal = 96'h3E3E3EA0A0A05E5E5E7F7F7F;
+            end
+            5'd23: begin // COAL_ORE
+                bits = 128'h01002c013800006c40380b000e040000;
+                pal = 96'h3A3A3A1E1E1E6E6E6E8E8E8E;
+            end
+            5'd24: begin // TABLE
+                bits = 128'haaaa9ddeb776aaaa403173314cc15555;
+                pal = 96'h9C7A484E3A227A5C34B8945F;
+            end
+            5'd25: begin // FURNACE
+                bits = 128'h555540014551469147d1455140015555;
+                pal = 96'hC040102A2A2A6A6A6A8E8E8E;
+            end
+            5'd26: begin // GLASS
+                bits = 128'h55557bfd7efd7ffd7fed7ff97ffd5555;
+                pal = 96'h000000FFFFFFA8D8E0DDF4F8;
+                leafy = 1'b1;
+            end
             default: begin bits = '0; pal = '0; end
         endcase
         idx = bits[127 - {v, u, 1'b0} -: 2];
@@ -109,39 +130,106 @@ module block_art (
     end
 endmodule
 
-// Icon for a tool or stick: 2-bit shape (0 clear, 1 handle, 2 material, 3 dark)
-module tool_art (
+// Icon for a non-block item: 2-bit shape (0 clear) and a 3-color palette.
+// Tools are 37 + kind*4 + tier: the shape comes from the kind, colors from the tier.
+module item_art (
     input logic [5:0] item,
     input logic [2:0] u, v,
     output logic [23:0] rgb,
     output logic clear
 );
     logic [127:0] bits;
-    logic [47:0] mat;
+    logic [71:0] pal;      // color 3, 2, 1
     logic [1:0] idx;
     always_comb begin
         case (item)
-            6'd32: bits = 128'h00050014005001400500140050004000;
-            6'd33, 6'd34, 6'd35: bits = 128'h3aace14b814201400140014001400140;
-            6'd36, 6'd37, 6'd38: bits = 128'h3940e940a940e9403d40014001400140;
-            6'd39, 6'd40, 6'd41: bits = 128'h02800aa00aa00eb003c0014001400550;
-            6'd42, 6'd43, 6'd44: bits = 128'h00b002c002c002c002c03ffc01400140;
-            default: bits = '0;
-        endcase
-        case (item)
-            6'd33, 6'd36, 6'd39, 6'd42: mat = 48'h7A5C34B8945F;
-            6'd34, 6'd37, 6'd40, 6'd43: mat = 48'h5E5E5E9A9A9A;
-            6'd35, 6'd38, 6'd41, 6'd44: mat = 48'hA8A8A8ECECEC;
-            default: mat = 48'h000000000000;
+            6'd32: begin bits = 128'h00050014005001400500140050004000; pal = 72'h7A5A347A5A347A5A34; end
+            6'd37: begin bits = 128'h3aace14b814201400140014001400140; pal = 72'h7A5C34B8945F7A5A34; end
+            6'd38: begin bits = 128'h3aace14b814201400140014001400140; pal = 72'h5E5E5E9A9A9A7A5A34; end
+            6'd39: begin bits = 128'h3aace14b814201400140014001400140; pal = 72'hA8A8A8ECECEC7A5A34; end
+            6'd40: begin bits = 128'h3aace14b814201400140014001400140; pal = 72'hC79A16FCEB4E7A5A34; end
+            6'd41: begin bits = 128'h3940e940a940e9403d40014001400140; pal = 72'h7A5C34B8945F7A5A34; end
+            6'd42: begin bits = 128'h3940e940a940e9403d40014001400140; pal = 72'h5E5E5E9A9A9A7A5A34; end
+            6'd43: begin bits = 128'h3940e940a940e9403d40014001400140; pal = 72'hA8A8A8ECECEC7A5A34; end
+            6'd44: begin bits = 128'h3940e940a940e9403d40014001400140; pal = 72'hC79A16FCEB4E7A5A34; end
+            6'd45: begin bits = 128'h02800aa00aa00eb003c0014001400550; pal = 72'h7A5C34B8945F7A5A34; end
+            6'd46: begin bits = 128'h02800aa00aa00eb003c0014001400550; pal = 72'h5E5E5E9A9A9A7A5A34; end
+            6'd47: begin bits = 128'h02800aa00aa00eb003c0014001400550; pal = 72'hA8A8A8ECECEC7A5A34; end
+            6'd48: begin bits = 128'h02800aa00aa00eb003c0014001400550; pal = 72'hC79A16FCEB4E7A5A34; end
+            6'd49: begin bits = 128'h00b002c002c002c002c03ffc01400140; pal = 72'h7A5C34B8945F7A5A34; end
+            6'd50: begin bits = 128'h00b002c002c002c002c03ffc01400140; pal = 72'h5E5E5E9A9A9A7A5A34; end
+            6'd51: begin bits = 128'h00b002c002c002c002c03ffc01400140; pal = 72'hA8A8A8ECECEC7A5A34; end
+            6'd52: begin bits = 128'h00b002c002c002c002c03ffc01400140; pal = 72'hC79A16FCEB4E7A5A34; end
+            6'd33: begin bits = 128'h000006901ae41fa41bf4069001400000; pal = 72'h5E5E5E3C3C3C1A1A1A; end
+            6'd34: begin bits = 128'h000006901ae41fa41bf4069001400000; pal = 72'h6A56404A3A2C2A2018; end
+            6'd35: begin bits = 128'h00000000015506a91aad7ffd55550000; pal = 72'hB8B8B8E8E8E87A7A7A; end
+            6'd36: begin bits = 128'h00000000015506a91aad7ffd55550000; pal = 72'hDBA213FCEE4BA07810; end
+            6'd59: begin bits = 128'h0000000002000b6027e49fe66aa90000; pal = 72'h9A9A9A6A6A6A3A3A3A; end
+            6'd60: begin bits = 128'h000005501ae41ba406b401a400500000; pal = 72'h6B8E23A0522D5A2A1A; end
+            6'd61: begin bits = 128'h000a002a0064019006401900a800a000; pal = 72'hF4F4E8F4F4E8C8C8B4; end
+            6'd62: begin bits = 128'h003f000f0013004001008400a000a800; pal = 72'h9A9A9AF0F0F08A6A42; end
+            6'd63: begin bits = 128'h00001000040004100144000400010000; pal = 72'hC8C8C8C8C8C8F0F0F0; end
+            default: begin bits = '0; pal = '0; end
         endcase
         idx = bits[127 - {v, u, 1'b0} -: 2];
-        case (idx)
-            2'd1: rgb = 24'h7A5A34;
-            2'd2: rgb = mat[23:0];
-            2'd3: rgb = mat[47:24];
-            default: rgb = 24'h000000;
-        endcase
+        rgb = idx == 2'd3 ? pal[71:48] : (idx == 2'd2 ? pal[47:24] : pal[23:0]);
         clear = idx == 2'd0;
+    end
+endmodule
+
+// Heart for the health bar. kind: 0 empty, 1 half, 2 full.
+module heart_art (
+    input logic [1:0] kind,
+    input logic [2:0] u, v,
+    output logic [23:0] rgb,
+    output logic clear
+);
+    logic [7:0] row_k, row_r, row_w;
+    always_comb begin
+        case (v)
+            3'd0: begin row_k = 8'h6c; row_r = 8'h00; row_w = 8'h00; end
+            3'd1: begin row_k = 8'h92; row_r = 8'h6c; row_w = 8'h00; end
+            3'd2: begin row_k = 8'h82; row_r = 8'h5c; row_w = 8'h20; end
+            3'd3: begin row_k = 8'h82; row_r = 8'h7c; row_w = 8'h00; end
+            3'd4: begin row_k = 8'h44; row_r = 8'h38; row_w = 8'h00; end
+            3'd5: begin row_k = 8'h28; row_r = 8'h10; row_w = 8'h00; end
+            3'd6: begin row_k = 8'h10; row_r = 8'h00; row_w = 8'h00; end
+            3'd7: begin row_k = 8'h00; row_r = 8'h00; row_w = 8'h00; end
+            default: begin row_k = 0; row_r = 0; row_w = 0; end
+        endcase
+        clear = !(row_k[7 - u] || row_r[7 - u] || row_w[7 - u]);
+        if (row_k[7 - u]) rgb = 24'h1A0A0A;
+        else if (kind == 2'd2 || (kind == 2'd1 && u < 4))
+            rgb = row_w[7 - u] ? 24'hFFC8C8 : 24'hE01818;
+        else rgb = 24'h3C1C1C;
+    end
+endmodule
+
+// Furnace flame for the furnace screen; grey when not burning.
+module flame_art (
+    input logic lit,
+    input logic [2:0] u, v,
+    output logic [23:0] rgb,
+    output logic clear
+);
+    logic [15:0] line;
+    logic [1:0] idx;
+    always_comb begin
+        case (v)
+            3'd0: line = 16'h0040;
+            3'd1: line = 16'h0140;
+            3'd2: line = 16'h0644;
+            3'd3: line = 16'h1a94;
+            3'd4: line = 16'h1ba5;
+            3'd5: line = 16'h6fe9;
+            3'd6: line = 16'h6ff9;
+            3'd7: line = 16'h1aa4;
+            default: line = 0;
+        endcase
+        idx = line[15 - {u, 1'b0} -: 2];
+        clear = idx == 0;
+        if (!lit) rgb = 24'h4A4A4A;
+        else rgb = idx == 2'd1 ? 24'hFF6A00 : (idx == 2'd2 ? 24'hFFC000 : 24'hFFF0A0);
     end
 endmodule
 
